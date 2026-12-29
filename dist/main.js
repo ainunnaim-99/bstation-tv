@@ -187,6 +187,10 @@
         if (el.parentElement.closest('a[href],button,[role=button]')) return;
         if (getComputedStyle(el.parentElement).cursor === 'pointer') return;
       }
+      if (/section-bar__item/.test(el.className)) {   // rentang episode di luar jendela: pakai tombol < >
+        var m = el.closest('.section-bar__main').getBoundingClientRect(), cx = r.left + r.width / 2;
+        if (cx < m.left || cx > m.right) return;
+      }
       var clip = clipper(el, r);
       if (clip ? !(current && clip.contains(current)) : covered(el, r)) return;
       var item = { el: el, r: r };
@@ -245,6 +249,8 @@
       // Masuk ke daftar episode: mulai dari episode yang sedang diputar
       var list2 = best.closest('.ep-list');
       if (list2 && !list2.contains(current)) best = list2.querySelector('.ep-item--active') || best;
+      var bar = best.closest('.section-bar'), act = bar && bar.querySelector('.section-bar__item.active');
+      if (act && !bar.contains(current) && list.some(function (i) { return i.el === act; })) best = act;
       select(best);
     }
     else if (k === KEY.DOWN || k === KEY.UP) window.scrollBy(0, (k === KEY.DOWN ? 1 : -1) * innerHeight * 0.6);
