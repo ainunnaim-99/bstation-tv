@@ -6,6 +6,7 @@
   var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: 10009, PLAY: 415, PAUSE: 19,
     PLAYPAUSE: 10252, STOP: 413, FF: 417, RW: 412, IME_DONE: 65376, IME_CANCEL: 65385 };
   var current = null, ring, toast, toastTimer, exitArmed = 0, cssFull = null;
+  var ctl = null, menu = null, wakeTimer = null;   // tombol pemutar yang disorot, dan menu yang terbuka
 
   function ready(fn) {
     if (document.body) fn(); else setTimeout(function () { ready(fn); }, 50);
@@ -62,7 +63,7 @@
       var p = box.requestFullscreen();
       if (p && p.catch) p.catch(function () { fallbackFull(box); });
     } catch (e) { fallbackFull(box); }
-    say('OK: jeda  |  Kiri/Kanan: 10 detik  |  Kembali: keluar');
+    say('OK: jeda  |  Kiri/Kanan: 10 detik  |  Bawah: menu  |  Kembali: keluar');
   }
   function exitFull() {
     if (cssFull) { cssFull.classList.remove('btv-full'); cssFull = null; }
@@ -78,6 +79,72 @@
     if (!isFinite(v.duration)) return;
     v.currentTime = Math.min(v.duration - 1, Math.max(0, v.currentTime + d));
     say(fmt(v.currentTime) + ' / ' + fmt(v.duration));
+  }
+
+  /* ---------- tombol pemutar (jeda, episode berikutnya, kualitas, dst.) ---------- */
+  function fire(el, type) {
+    var r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent(type, { bubbles: type !== 'mouseenter' && type !== 'mouseleave', cancelable: true,
+      view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+  }
+  function wake() { var d = document.querySelector('.player-mobile-display'); if (d) fire(d, 'mousemove'); }
+  function ctlButtons() {
+    return [].filter.call(document.querySelectorAll('.player-mobile-control-bar-bottom .player-mobile-control-btn'), function (b) {
+      return b.getBoundingClientRect().width > 0 && !/progress-time/.test(b.className);
+    });
+  }
+  function openCtl() {
+    var b = ctlButtons();
+    if (!b.length) return false;
+    ctl = b[0]; wake();
+    clearInterval(wakeTimer);
+    wakeTimer = setInterval(function () { if (ctl && !document.contains(ctl)) closeCtl(); else wake(); }, 800);
+    drawRing();
+    return true;
+  }
+  function closeMenu() { if (menu) { fire(menu.dd, 'mouseleave'); menu = null; } drawRing(); }
+  function closeCtl() { closeMenu(); ctl = null; clearInterval(wakeTimer); drawRing(); }
+  function pickCtl(v) {
+    var dd = ctl.querySelector('.ip-dropdown');
+    if (/btn-fullscreen/.test(ctl.className)) { closeCtl(); return isFull() ? exitFull() : enterFull(v); }
+    if (/control-btn-vol/.test(ctl.className)) return fire(ctl.querySelector('.ip-volume-icon') || ctl, 'click');
+    if (/state-icon/.test(ctl.className)) return toggle(v);
+    if (dd) {
+      fire(dd, 'mouseenter');
+      var items = [].slice.call(dd.querySelectorAll('.ip-dropdown--wrap li, .ip-dropdown--wrap .ip-checkbox'));
+      if (!items.length) return fire(dd, 'mouseleave');
+      var on = 0;
+      items.forEach(function (i, n) { if (/\bactive\b/.test(i.className)) on = n; });
+      menu = { dd: dd, items: items, i: on };
+      setTimeout(drawRing, 60);
+      return;
+    }
+    fire(ctl.querySelector('.ip-next-episode,.ip-widescreen-button') || ctl, 'click');
+  }
+  // Mengembalikan true kalau tombol remote sudah dipakai di sini
+  function ctlKey(k, v) {
+    if (menu) {
+      if (!document.contains(menu.dd)) menu = null;
+      else if (k === KEY.UP || k === KEY.DOWN) {
+        menu.i = Math.max(0, Math.min(menu.items.length - 1, menu.i + (k === KEY.DOWN ? 1 : -1)));
+        menu.items[menu.i].scrollIntoView({ block: 'nearest' }); drawRing();
+      } else if (k === KEY.OK) {
+        var it = menu.items[menu.i];
+        fire(it.querySelector('.ip-checkbox__switch') || it, 'click');
+        closeMenu();
+      } else closeMenu();
+      return true;
+    }
+    if (k === KEY.LEFT || k === KEY.RIGHT) {
+      var b = ctlButtons(), n = b.indexOf(ctl) + (k === KEY.RIGHT ? 1 : -1);
+      if (b[n]) ctl = b[n];
+      wake(); drawRing();
+      return true;
+    }
+    if (k === KEY.OK) { wake(); pickCtl(v); return true; }
+    if (k === KEY.UP || k === KEY.BACK) { closeCtl(); return true; }
+    if (k === KEY.DOWN) { closeCtl(); return isFull(); }
+    return false;
   }
 
   /* ---------- pilihan di layar ---------- */
@@ -97,6 +164,17 @@
     for (var i = 0; i < 3 && p && p !== document.body; i++, p = p.parentElement) if (p.contains(top)) return false;
     return !top.contains(el);
   }
+  // Kotak gulir (misalnya daftar episode) yang sedang memotong elemen ini dari pandangan
+  function clipper(el, r) {
+    var y = r.top + r.height / 2, x = r.left + r.width / 2;
+    for (var p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(p).overflowY)) {
+        var b = p.getBoundingClientRect();
+        if (y < b.top || y > b.bottom || x < b.left || x > b.right) return p;
+      }
+    }
+    return null;
+  }
   function candidates() {
     var out = [], byHref = {}, v = mainVideo(), box = v && playerBox(v);
     if (box) out.push({ el: box, r: box.getBoundingClientRect() });
@@ -105,11 +183,12 @@
       var r = el.getBoundingClientRect();
       if (!shown(el, r)) return;
       if (/^(LI|DIV|SPAN|P)$/.test(el.tagName) && el.getAttribute('role') !== 'button') {
-        if (getComputedStyle(el).cursor !== 'pointer' || el.querySelector('a[href],button')) return;
+        if ((getComputedStyle(el).cursor !== 'pointer' && !/section-bar__item/.test(el.className)) || el.querySelector('a[href],button')) return;
         if (el.parentElement.closest('a[href],button,[role=button]')) return;
         if (getComputedStyle(el.parentElement).cursor === 'pointer') return;
       }
-      if (covered(el, r)) return;
+      var clip = clipper(el, r);
+      if (clip ? !(current && clip.contains(current)) : covered(el, r)) return;
       var item = { el: el, r: r };
       if (el.tagName === 'A') {   // gambar dan judul menuju link sama: ambil yang besar saja
         var old = byHref[el.href];
@@ -162,7 +241,12 @@
       if (i.el.__btvInput) s -= 120;   // kotak centang kecil, dahulukan dari link di sekitarnya
       if (s < score) { score = s; best = i.el; }
     });
-    if (best) select(best);
+    if (best) {
+      // Masuk ke daftar episode: mulai dari episode yang sedang diputar
+      var list2 = best.closest('.ep-list');
+      if (list2 && !list2.contains(current)) best = list2.querySelector('.ep-item--active') || best;
+      select(best);
+    }
     else if (k === KEY.DOWN || k === KEY.UP) window.scrollBy(0, (k === KEY.DOWN ? 1 : -1) * innerHeight * 0.6);
   }
   function onScreen(el) {
@@ -172,13 +256,17 @@
   function select(el) {
     current = el;
     var r = el.getBoundingClientRect();
+    if (clipper(el, r) || el.closest('.ep-list')) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); r = el.getBoundingClientRect(); }
     if (r.top < 90 || r.bottom > innerHeight - 60) el.scrollIntoView({ block: 'center', inline: 'nearest' });
     drawRing();
   }
   function drawRing() {
     if (!ring) return;
-    if (!current || isFull() || !document.contains(current)) { ring.style.display = 'none'; return; }
-    var r = current.getBoundingClientRect();
+    var target = menu ? menu.items[menu.i] : ctl || (isFull() ? null : current);
+    if (!target || !document.contains(target)) { ring.style.display = 'none'; return; }
+    var host = document.fullscreenElement || document.body;
+    if (ring.parentElement !== host) host.appendChild(ring);
+    var r = target.getBoundingClientRect();
     if (!r.width) { ring.style.display = 'none'; return; }
     ring.style.display = 'block';
     ring.style.left = r.left - 6 + 'px'; ring.style.top = r.top - 6 + 'px';
@@ -222,8 +310,9 @@
         return;
       }
     }
-    var used = true;
-    if (k === KEY.BACK) back();
+    var used = true, left = !!ctl;   // baru keluar dari tombol pemutar: Bawah lanjut ke halaman
+    if (ctl && v && (k === KEY.OK || k === KEY.BACK || (k >= 37 && k <= 40)) && ctlKey(k, v)) { /* sudah dipakai */ }
+    else if (k === KEY.BACK) back();
     else if (v && k === KEY.PLAYPAUSE) toggle(v);
     else if (v && k === KEY.PLAY) play(v);
     else if (v && (k === KEY.PAUSE || k === KEY.STOP)) v.pause();
@@ -233,9 +322,10 @@
       if (k === KEY.OK) toggle(v);
       else if (k === KEY.RIGHT) seek(v, 10);
       else if (k === KEY.LEFT) seek(v, -10);
-      else if (k === KEY.UP || k === KEY.DOWN) say(fmt(v.currentTime) + ' / ' + fmt(v.duration));
+      else if (k === KEY.UP || k === KEY.DOWN) { if (!openCtl()) say(fmt(v.currentTime) + ' / ' + fmt(v.duration)); }
       else used = false;
     }
+    else if (k === KEY.DOWN && v && !left && current && current.contains(v) && openCtl()) { /* masuk ke tombol pemutar */ }
     else if (k >= 37 && k <= 40) move(k);
     else if (k === KEY.OK) press();
     else used = false;

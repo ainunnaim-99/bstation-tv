@@ -1,7 +1,7 @@
 {
   "name": "bstation-tv",
   "appName": "Bstation",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Situs Bstation dengan navigasi remote untuk TV Samsung (tidak resmi)",
   "packageType": "mods",
   "websiteURL": "https://www.bilibili.tv/id",
