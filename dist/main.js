@@ -100,7 +100,7 @@
   function candidates() {
     var out = [], byHref = {}, v = mainVideo(), box = v && playerBox(v);
     if (box) out.push({ el: box, r: box.getBoundingClientRect() });
-    [].forEach.call(document.querySelectorAll('a[href],button,input,textarea,[role=button],li,div,span,p'), function (el) {
+    [].forEach.call(document.querySelectorAll('a[href],button,input:not([type=checkbox]):not([type=radio]),textarea,[role=button],li,div,span,p'), function (el) {
       if (el.disabled || (box && (box.contains(el) || el.contains(box)))) return;
       var r = el.getBoundingClientRect();
       if (!shown(el, r)) return;
@@ -120,6 +120,18 @@
         byHref[el.href] = item;
       }
       out.push(item);
+    });
+    // Kotak centang asli sering disembunyikan situs: pakai pembungkusnya yang terlihat
+    [].forEach.call(document.querySelectorAll('input[type=checkbox],input[type=radio]'), function (inp) {
+      if (inp.disabled || (box && box.contains(inp))) return;
+      var el = inp, r = el.getBoundingClientRect();
+      for (var i = 0; i < 4 && el && !shown(el, r); i++) {
+        el = el.parentElement;
+        if (el) r = el.getBoundingClientRect();
+      }
+      if (!el || !shown(el, r) || covered(el, r)) return;
+      el.__btvInput = inp;
+      out.push({ el: el, r: r });
     });
     return out;
   }
@@ -147,6 +159,7 @@
       if (main < -8) return;
       var align = (k === KEY.LEFT || k === KEY.RIGHT) ? Math.abs(r.top - c.top) : Math.abs(r.left - c.left);
       var s = Math.max(0, main) + side * 4 + align * 0.1;
+      if (i.el.__btvInput) s -= 120;   // kotak centang kecil, dahulukan dari link di sekitarnya
       if (s < score) { score = s; best = i.el; }
     });
     if (best) select(best);
@@ -171,11 +184,15 @@
     ring.style.left = r.left - 6 + 'px'; ring.style.top = r.top - 6 + 'px';
     ring.style.width = r.width + 12 + 'px'; ring.style.height = r.height + 12 + 'px';
   }
+  function isText(el) {
+    return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit)$/.test(el.type)));
+  }
   function press() {
     if (!current || !document.contains(current)) return move(KEY.DOWN);
     var v = mainVideo();
     if (v && current.contains(v)) return enterFull(v);
-    if (/^(INPUT|TEXTAREA)$/.test(current.tagName)) return current.focus();
+    if (current.__btvInput) return current.__btvInput.click();
+    if (isText(current)) return current.focus();
     current.click();
   }
   function back() {
@@ -197,7 +214,7 @@
 
   window.addEventListener('keydown', function (e) {
     var k = e.keyCode, v = mainVideo(), a = document.activeElement;
-    var typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName);
+    var typing = isText(a);
     if (typing) {
       if (k === KEY.IME_DONE || k === KEY.IME_CANCEL || k === KEY.BACK || k === KEY.UP || k === KEY.DOWN) a.blur();
       if (k !== KEY.UP && k !== KEY.DOWN) {
