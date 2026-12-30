@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>Layar Utama</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b0f18; color: #fff; }
+  html { font-size: calc(100vw / 120); }
+  body { font-family: "SamsungOne", "Samsung Sans", "Helvetica Neue", Arial, sans-serif; }
+  #scene, #vid { position: fixed; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+  #vid { opacity: 0; transition: opacity .8s; }
+  #vid.on { opacity: 1; }
+  #shade { position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+    background: linear-gradient(to bottom, rgba(5,8,14,.55) 0, rgba(5,8,14,0) 38%, rgba(5,8,14,0) 50%, rgba(5,8,14,.86) 100%); }
+  #dim { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #05080e; opacity: .2; }
+  header { position: fixed; left: 6rem; top: 4.2rem; text-shadow: 0 .1rem 1.2rem rgba(0,0,0,.65); }
+  #clock { font-size: 9rem; font-weight: 700; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  #date { font-size: 2.3rem; margin-top: 1rem; }
+  nav { position: fixed; left: 6rem; right: 6rem; bottom: 4rem; }
+  .row { display: flex; }
+  #tools { margin-bottom: 1.8rem; }
+  .tool { height: 3.8rem; padding: 0 1.7rem; margin-right: 1.1rem; border-radius: 1.9rem; display: flex; align-items: center;
+    font-size: 1.6rem; background: rgba(12,17,27,.72); border: .15rem solid rgba(255,255,255,.22); }
+  .app { flex: 1 1 0; height: 9.6rem; margin-right: 1.5rem; border-radius: 1.3rem; padding: 1.2rem 1.4rem; display: flex; align-items: flex-end;
+    font-size: 2.1rem; font-weight: 700; transition: transform .16s; }
+  .app:last-child { margin-right: 0; }
+  .f { outline: .35rem solid #fff; outline-offset: .35rem; }
+  .app.f { transform: translateY(-.7rem) scale(1.04); }
+  .tool.f { background: #fff; color: #0b0f18; outline: none; }
+  .panel { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(6,9,16,.98); display: none; padding: 8rem 14rem; }
+  .panel.on { display: block; }
+  .panel h1 { font-size: 4rem; margin-bottom: 2.6rem; }
+  .panel li { font-size: 2.2rem; line-height: 1.45; margin: 0 0 1.5rem 2.8rem; padding-left: .6rem; }
+  .panel p { font-size: 1.9rem; line-height: 1.5; color: #b9c2d1; margin-top: 1.6rem; }
+  .big { display: inline-block; font-weight: 700; font-size: 3.6rem; color: #ffb57a; letter-spacing: .03em; font-variant-numeric: tabular-nums; }
+  .list { height: 34rem; overflow: hidden; }
+  .item { font-size: 2.1rem; padding: 1rem 1.6rem; border-radius: .9rem; margin: .4rem; }
+  .item.f { background: #fff; color: #0b0f18; outline: none; }
+  #ver { position: fixed; right: 6rem; bottom: 1.2rem; font-size: 1.3rem; color: rgba(255,255,255,.7); }
+  #toast { position: fixed; right: 6rem; top: 5rem; max-width: 62rem; padding: 1.4rem 2.4rem; border-radius: 1.2rem;
+    background: rgba(8,12,20,.95); border: .1rem solid rgba(255,255,255,.25); font-size: 2rem; line-height: 1.4; display: none; }
+  @media (prefers-reduced-motion: reduce) { .app, #vid { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="scene" width="1280" height="720"></canvas>
+<video id="vid" loop playsinline></video>
+<div id="dim"></div><div id="shade"></div>
+<header><div id="clock"></div><div id="date"></div></header>
+<nav><div class="row" id="tools"></div><div class="row" id="apps"></div></nav>
+
+<section class="panel" id="p-send">
+  <h1>Ganti background</h1>
+  <ol>
+    <li>Pastikan HP tersambung ke WiFi yang sama dengan TV.</li>
+    <li>Di browser HP, buka alamat ini:<br><span class="big" id="addr">menyiapkan…</span></li>
+    <li>Pilih video MP4, lalu isi PIN:<br><span class="big" id="pin">······</span></li>
+  </ol>
+  <p id="sendinfo">Biarkan layar ini terbuka sampai video selesai terkirim. Tekan Kembali untuk batal.</p>
+</section>
+<section class="panel" id="p-pick">
+  <h1 id="picktitle"></h1><div class="list" id="picklist"></div>
+  <p>Pilih aplikasi yang benar lalu tekan OK. Tekan Kembali untuk batal.</p>
+</section>
+<div id="ver">v0.3.0</div>
+<div id="toast" role="status"></div>
+
+<script>
+(function () {
+  'use strict';
+  var SVC = 'http://127.0.0.1:8130', BSTATION = 'bstation-tv';
+  // ids: kode aplikasi yang beredar di daftar komunitas. Yang terpasang di TV dicari dulu lewat namanya.
+  var APPS = [
+    { key: 'youtube', name: 'YouTube', bg: '#c4161c', fg: '#fff', match: /^youtube$/i, ids: ['9Ur5IzDKqV.TizenYouTube', '111299001912'], dial: 'YouTube' },
+    { key: 'netflix', name: 'Netflix', bg: '#f3efec', fg: '#b8101a', match: /^netflix$/i, ids: ['org.tizen.netflix-app', '3201907018807'], dial: 'Netflix' },
+    { key: 'bstation', name: 'Bstation', bg: '#0a86b3', fg: '#fff', module: BSTATION },
+    { key: 'spotify', name: 'Spotify', bg: '#1a8f47', fg: '#fff', match: /^spotify/i, ids: ['rJeHak5zRg.Spotify', '3201606009684'] },
+    { key: 'disney', name: 'Disney+', bg: '#13235f', fg: '#fff', match: /^disney\s*(\+|plus)/i, ids: ['MCmYXNxgcu.DisneyPlus', '3201901017640'] }
+  ];
+  var TOOLS = [
+    { name: 'Ganti background', run: openSend },
+    { name: 'Suara: nyala', run: toggleSound },
+    { name: 'Redupkan', run: cycleDim },
+    { name: 'Atur tombol aplikasi', run: startPick }
+  ];
+  var $ = function (i) { return document.getElementById(i); };
+  var mem = {};
+  function get(k) { try { return localStorage.getItem('tvhome.' + k); } catch (e) { return mem[k] || null; } }
+  function set(k, v) { mem[k] = v; try { localStorage.setItem('tvhome.' + k, v); } catch (e) { /* tetap jalan tanpa simpanan */ } }
+  var T = window.tizen;
+
+  /* ---------- jam ---------- */
+  var HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  var BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function tick() {
+    var d = new Date();
+    $('clock').textContent = two(d.getHours()) + '.' + two(d.getMinutes());
+    $('date').textContent = HARI[d.getDay()] + ', ' + d.getDate() + ' ' + BULAN[d.getMonth()] + ' ' + d.getFullYear();
+  }
+  tick(); setInterval(tick, 1000);
+
+  /* ---------- pesan ---------- */
+  var toastT;
+  function say(t, ms) { $('toast').textContent = t; $('toast').style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(function () { $('toast').style.display = 'none'; }, ms || 5000); }
+
+  /* ---------- background bawaan: danau malam dengan hujan bintang ---------- */
+  var cv = $('scene'), c = cv.getContext('2d'), W = 1280, H = 720, raf = 0, last = 0, back = document.createElement('canvas'), stars = [], falls = [], i;
+  back.width = W; back.height = H;
+  (function paint() {
+    var b = back.getContext('2d'), g = b.createLinearGradient(0, 0, 0, 470);
+    g.addColorStop(0, '#0d1836'); g.addColorStop(.6, '#2c4270'); g.addColorStop(1, '#c98a6b');
+    b.fillStyle = g; b.fillRect(0, 0, W, 470);
+    [['#33406a', 380, 60, .006], ['#1f2a4c', 420, 46, .011], ['#111a33', 455, 28, .019]].forEach(function (m, n) {
+      b.fillStyle = m[0]; b.beginPath(); b.moveTo(0, 470);
+      for (var x = 0; x <= W; x += 8) b.lineTo(x, m[1] - Math.abs(Math.sin(x * m[3] + n * 2)) * m[2] * 1.6 - Math.sin(x * m[3] * 2.7) * 12);
+      b.lineTo(W, 470); b.fill();
+    });
+    b.save(); b.translate(0, 940); b.scale(1, -1); b.drawImage(back, 0, 220, W, 250, 0, 220, W, 250); b.restore();
+    b.fillStyle = 'rgba(8,14,32,.5)'; b.fillRect(0, 470, W, 250);
+  })();
+  for (i = 0; i < 90; i++) stars.push([Math.random() * W, Math.random() * 300, Math.random() * 1.3 + .5, Math.random() * 6]);
+  for (i = 0; i < 4; i++) falls.push({ t: -Math.random() * 9 });
+  function draw(ms) {
+    raf = requestAnimationFrame(draw);
+    if (ms - last < 32) return;
+    var dt = Math.min(.1, (ms - last) / 1000), s = ms / 1000; last = ms;
+    c.drawImage(back, 0, 0);
+    c.fillStyle = '#fff';
+    stars.forEach(function (p) { c.globalAlpha = .45 + .4 * Math.sin(s * 1.4 + p[3]); c.fillRect(p[0], p[1], p[2] * 1.5, p[2] * 1.5); });
+    falls.forEach(function (f) {
+      f.t += dt; if (f.t > 1.3) { f.t = -2 - Math.random() * 8; f.x = 200 + Math.random() * 1000; f.y = Math.random() * 130; }
+      if (f.t < 0 || f.x === undefined) return;
+      var x = f.x - f.t * 420, y = f.y + f.t * 170;
+      c.globalAlpha = Math.sin(f.t / 1.3 * Math.PI); c.strokeStyle = '#ffe9d2'; c.lineWidth = 2.4;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + 90, y - 36); c.stroke();
+    });
+    c.fillStyle = '#ffd9bd';
+    for (var k = 0; k < 34; k++) { c.globalAlpha = .07 + .07 * Math.sin(s * 1.1 + k * 1.7); c.fillRect(640 - (60 + k * 9) + Math.sin(s * .7 + k) * 26, 478 + k * 7, (60 + k * 9) * 2, 2); }
+    c.globalAlpha = 1;
+  }
+  function scene(on) { if (on && !raf) raf = requestAnimationFrame(draw); if (!on && raf) { cancelAnimationFrame(raf); raf = 0; } }
+
+  /* ---------- background video ---------- */
+  var vid = $('vid'), version = null;
+  // Suara langsung nyala, kecuali terakhir kali dimatikan
+  var sound = get('sound') !== 'off', blocked = false;
+  function showSound() { els[0][1].textContent = 'Suara: ' + (sound ? 'nyala' : 'mati'); }
+  function toggleSound() {
+    sound = !sound; blocked = false; set('sound', sound ? 'on' : 'off'); vid.muted = !sound; showSound();
+    say(!version && sound ? 'Suara nyala, tapi belum ada video background.' : 'Suara ' + (sound ? 'nyala' : 'mati'), 1500);
+  }
+  // Kalau TV menahan suara otomatis, putar tanpa suara dulu lalu bunyikan saat tombol pertama ditekan
+  function unblock() { if (!blocked) return; blocked = false; vid.muted = !sound; var p = vid.play(); if (p && p.catch) p.catch(quiet); }
+  function quiet(e) { if (!e || e.name !== 'NotAllowedError' || vid.muted) return; blocked = true; vid.muted = true; var p = vid.play(); if (p && p.catch) p.catch(function () { }); }
+  vid.addEventListener('playing', function () { vid.className = 'on'; setTimeout(function () { if (vid.className) scene(false); }, 900); });
+  vid.addEventListener('error', function () { if (!vid.getAttribute('src')) return; stopVid(); scene(true); say('Video background tidak bisa diputar. Coba kirim video lain.'); });
+  function playVid() { if (!version || document.hidden) return; vid.muted = !sound; vid.src = SVC + '/video?v=' + version; var p = vid.play(); if (p && p.catch) p.catch(quiet); }
+  function stopVid() { vid.className = ''; vid.pause(); vid.removeAttribute('src'); vid.load(); }
+  // Lepaskan pemutar saat aplikasi lain dibuka, supaya tidak berebut dengan YouTube dan lainnya
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { stopVid(); scene(false); } else { scene(true); playVid(); }
+  });
+
+  function call(path, method, ok, bad, ms) {
+    var x = new XMLHttpRequest(); x.open(method || 'GET', SVC + path); x.timeout = ms || 8000;
+    x.onload = function () { var r = null; try { r = JSON.parse(x.responseText); } catch (e) { /* bukan JSON */ } if (x.status === 200 && r) ok(r); else if (bad) bad(r); };
+    x.onerror = x.ontimeout = function () { if (bad) bad(null); }; x.send();
+  }
+  function sync(tries) {
+    call('/status', 'GET', function (r) { if (r.video !== version) { version = r.video; if (version) playVid(); else { stopVid(); scene(true); } } },
+      function () { if (tries > 0) setTimeout(function () { sync(tries - 1); }, 1500); });
+  }
+
+  /* ---------- TizenBrew: jalankan layanan sendiri dan buka modul Bstation ---------- */
+  var mods = null, ws = null;
+  function connect(done) {
+    try { ws = new WebSocket('ws://127.0.0.1:8081'); } catch (e) { return done && done(); }
+    ws.onopen = function () { ws.send(JSON.stringify({ type: 4 })); };
+    ws.onmessage = function (e) {
+      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      if (m.type !== 4 || !m.payload) return;
+      mods = m.payload;
+      var me = mods.filter(function (q) { return q.packageType === 'app' && q.appPath && location.href.split('?')[0] === q.appPath; })[0];
+      if (me) {
+        ws.send(JSON.stringify({ type: 5, payload: me }));
+        ws.send(JSON.stringify({ type: 6, payload: { fullName: me.fullName + '/v030', name: me.name + '-v030', serviceFile: 'layanan.js' } }));
+      }
+      if (done) { done(); done = null; }
+    };
+    ws.onerror = function () { if (done) { done(); done = null; } };
+  }
+  function openModule(app) {
+    function go() {
+      var m = (mods || []).filter(function (q) { return q.name && q.name.split('@')[0].split('/').pop() === app.module; })[0];
+      if (!m || !m.appPath) return say('Modul Bstation belum ada di TizenBrew.');
+      try { m.keys.forEach(function (k) { T.tvinputdevice.registerKey(k); }); } catch (e) { /* tombol media opsional */ }
+      ws.send(JSON.stringify({ type: 5, payload: m }));
+      setTimeout(function () { location.href = m.appPath; }, 250);
+    }
+    if (mods && ws && ws.readyState === 1) go(); else connect(go);
+  }
+
+  /* ---------- membuka aplikasi ---------- */
+  var installed = null;
+  function loadInstalled(cb) {
+    if (installed) return cb(installed);
+    function viaTv() { call('/apps', 'POST', function (r) { if (r.apps.length) installed = r.apps; cb(r.apps, r.note); }, function () { cb([], 'layanan'); }, 12000); }
+    try { T.application.getAppsInfo(function (l) { l = l.filter(function (a) { return a.name && a.show !== false; }); if (!l.length) return viaTv(); installed = l; cb(l); }, viaTv); }
+    catch (e) { viaTv(); }
+  }
+  // Layar ini tersembunyi = aplikasinya benar-benar terbuka. Jawaban "berhasil" saja belum tentu.
+  function waitHidden(ms, cb) {
+    var end = Date.now() + ms;
+    (function look() { if (document.hidden || left) return cb(true); if (Date.now() > end) return cb(false); setTimeout(look, 150); })();
+  }
+  var opening = false, left = false;
+  document.addEventListener('visibilitychange', function () { if (document.hidden) left = true; });
+  function attempt(via, id, cb) {
+    function answer(ok, note) { if (!ok) return cb(document.hidden || left, note); waitHidden(4000, function (h) { cb(h, h ? 'ok' : note + ', tidak muncul'); }); }
+    if (via === 'layar') {
+      if (!T || !T.application) return cb(false, 'tidak ada');
+      var got = false, once = function (ok, n) { if (!got) { got = true; answer(ok, n); } };
+      setTimeout(function () { once(false, 'diam'); }, 5000);
+      try { T.application.launch(id, function () { once(true, 'ok'); }, function (e) { once(false, (e && e.name) || 'gagal'); }); } catch (e) { once(false, e.name || 'gagal'); }
+      return;
+    }
+    call('/launch?via=' + via + '&id=' + encodeURIComponent(id), 'POST', function (r) { answer(r.ok, r.note); }, function () { answer(false, 'layanan'); }, 14000);
+  }
+  function openApp(app) {
+    if (opening) return;
+    if (app.module) return openModule(app);
+    opening = true; left = false; say('Membuka ' + app.name + '…', 60000);
+    var log = [], tried = {}, main = get('id.' + app.key) || app.ids[0];
+    function steps(id, num) {
+      return [['layar', id], ['tizen', id], ['dev', id], ['rest', num], ['dial', app.dial]].filter(function (x) { return x[1]; });
+    }
+    function finish(ok, st) {
+      opening = false; $('toast').style.display = 'none';
+      if (ok) { if (st) set('way.' + app.key, st.join('|')); return; }
+      say(app.name + ' belum bisa dibuka. Fotoin tulisan ini: ' + log.join('; '), 30000);
+    }
+    function run(list, then) {
+      var st = list.shift(); if (!st) return then();
+      var key = st.join('|'); if (tried[key]) return run(list, then); tried[key] = 1;
+      attempt(st[0], st[1], function (ok, note) { if (ok) return finish(true, st); log.push(st[0] + ' ' + note); run(list, then); });
+    }
+    var way = (get('way.' + app.key) || '').split('|');
+    run((way.length === 2 ? [way] : []).concat(steps(main, app.ids[1])), function () {
+      // Kode umum tidak cocok: cari kode sebenarnya dari daftar aplikasi di TV
+      loadInstalled(function (l, note) {
+        var a = l.filter(function (q) { return app.match.test(q.name); })[0];
+        if (!a) { log.push('daftar ' + (l.length ? 'tidak ketemu' : note || 'kosong')); return finish(false); }
+        run(steps(a.id, a.num), function () { finish(false); });
+      });
+    });
+  }
+
+  /* ---------- menu ---------- */
+  var mode = 'home', row = 1, col = [0, 0], els = [[], []], pick = { app: null, items: [], i: 0 }, poll;
+  function build(host, items, cls, r) {
+    items.forEach(function (it, n) {
+      var d = document.createElement('div'); d.className = cls; d.textContent = it.name; d.setAttribute('role', 'button');
+      if (it.bg) { d.style.background = it.bg; d.style.color = it.fg; }
+      d.onclick = function () { row = r; col[r] = n; focus(); ok(); };
+      host.appendChild(d); els[r].push(d);
+    });
+  }
+  build($('tools'), TOOLS, 'tool', 0); build($('apps'), APPS, 'app', 1); showSound();
+  function focus() { els.forEach(function (l, r) { l.forEach(function (d, n) { d.classList.toggle('f', r === row && n === col[r]); }); }); }
+  function ok() { if (row) openApp(APPS[col[1]]); else TOOLS[col[0]].run(); }
+  focus();
+
+  var DIMS = [.2, .4, .6, 0], dimI = Number(get('dim')) || 0;
+  function applyDim() { $('dim').style.opacity = DIMS[dimI]; }
+  function cycleDim() { dimI = (dimI + 1) % DIMS.length; set('dim', dimI); applyDim(); say('Redup: ' + Math.round(DIMS[dimI] * 100) + '%', 1500); }
+  applyDim();
+
+  function openSend() {
+    $('toast').style.display = 'none'; mode = 'send'; $('p-send').className = 'panel on'; $('addr').textContent = 'menyiapkan…'; $('pin').textContent = '······';
+    call('/pair', 'POST', function (r) {
+      if (mode !== 'send') return call('/unpair', 'POST', function () { });
+      $('addr').textContent = r.ip ? 'http://' + r.ip + ':' + r.port : 'IP TV tidak terbaca'; $('pin').textContent = r.pin;
+      clearInterval(poll);
+      poll = setInterval(function () {
+        call('/status', 'GET', function (s) {
+          if (mode !== 'send') return;
+          if (s.video && s.video !== version) { closeAll(); sync(0); say('Background baru terpasang.'); }
+          else if (s.busy) $('sendinfo').textContent = 'Menerima video…';
+          else if (!s.pairing) { closeAll(); say('Waktu habis atau PIN salah terus. Buka lagi menunya.'); }
+        });
+      }, 2000);
+    }, function () { $('addr').textContent = 'Layanan TV belum jalan. Tutup lalu buka lagi TizenBrew.'; });
+  }
+  function startPick() {
+    say('Membaca daftar aplikasi…', 15000);
+    loadInstalled(function (l) {
+      if (!l.length) return say('TV tidak mengizinkan layar ini membaca daftar aplikasi.');
+      $('toast').style.display = 'none'; mode = 'pick'; pick.app = null; pick.i = 0;
+      pick.items = APPS.filter(function (a) { return !a.module; }); $('picktitle').textContent = 'Tombol mana yang mau diatur?';
+      $('p-pick').className = 'panel on'; drawPick();
+    });
+  }
+  function drawPick() {
+    var n = 8, from = Math.max(0, Math.min(pick.i - 3, pick.items.length - n)), h = $('picklist'); h.textContent = '';
+    pick.items.slice(from, from + n).forEach(function (a, k) {
+      var d = document.createElement('div'); d.className = 'item' + (from + k === pick.i ? ' f' : ''); d.textContent = a.name;
+      d.onclick = function () { pick.i = from + k; choose(); }; h.appendChild(d);
+    });
+  }
+  function choose() {
+    var it = pick.items[pick.i];
+    if (!pick.app) {
+      pick.app = it; pick.i = 0; pick.items = installed.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
+      $('picktitle').textContent = 'Tombol ' + it.name + ' membuka…'; return drawPick();
+    }
+    set('id.' + pick.app.key, it.id); set('way.' + pick.app.key, ''); var nm = pick.app.name; closeAll(); say('Tombol ' + nm + ' sekarang membuka ' + it.name + '.');
+  }
+  function closeAll() {
+    if (mode === 'send') call('/unpair', 'POST', function () { });
+    clearInterval(poll); mode = 'home'; $('p-send').className = $('p-pick').className = 'panel';
+    $('sendinfo').textContent = 'Biarkan layar ini terbuka sampai video selesai terkirim. Tekan Kembali untuk batal.';
+  }
+
+  var armed = 0;
+  window.addEventListener('keydown', function (e) {
+    var k = e.keyCode, d = k === 37 || k === 38 ? -1 : 1;
+    if ([13, 27, 37, 38, 39, 40, 10009].indexOf(k) < 0) return;
+    e.preventDefault(); unblock();
+    var isBack = k === 10009 || k === 27;
+    if (mode !== 'home') {
+      if (isBack) return closeAll();
+      if (mode === 'pick') { if (k === 13) choose(); else if (k === 38 || k === 40) { pick.i = Math.max(0, Math.min(pick.items.length - 1, pick.i + d)); drawPick(); } }
+      return;
+    }
+    if (isBack) {
+      if (Date.now() - armed < 2500) { try { T.application.getCurrentApplication().exit(); } catch (x) { history.back(); } return; }
+      armed = Date.now(); return say('Tekan Kembali sekali lagi untuk keluar', 2500);
+    }
+    if (k === 13) { if (!e.repeat) ok(); return; }
+    if (k === 38 || k === 40) row = k === 38 ? 0 : 1;
+    else col[row] = Math.max(0, Math.min(els[row].length - 1, col[row] + d));
+    focus();
+  });
+
+  scene(true); connect(); sync(20);
+})();
+</script>
+</body>
+</html>
