@@ -100,17 +100,91 @@
     req.pipe(out);
   }
 
-  // Cadangan: minta TV sendiri yang membuka aplikasinya
-  function launch(id, res) {
-    if (!/^[A-Za-z0-9._-]{3,80}$/.test(id)) return send(res, 400, { error: 'id' });
-    var r = http.request({ host: '127.0.0.1', port: 8001, method: 'POST', path: '/api/v2/applications/' + id, timeout: 5000 }, function (x) {
-      x.resume(); send(res, x.statusCode < 300 ? 200 : 502, { ok: x.statusCode < 300, status: x.statusCode });
+  /* ---------- membuka aplikasi: beberapa jalur, dicoba bergantian oleh layarnya ---------- */
+  var ID = /^[A-Za-z0-9._-]{3,80}$/;
+  function once(fn) { var d = false; return function (a, b) { if (!d) { d = true; fn(a, b); } }; }
+
+  // Jalur 1: izin membuka aplikasi milik layanan TizenBrew
+  function viaTizen(id, cb) {
+    cb = once(cb);
+    if (typeof tizen === 'undefined' || !tizen || !tizen.application) return cb(false, 'tidak ada');
+    setTimeout(function () { cb(false, 'diam'); }, 5000);
+    try { tizen.application.launch(id, function () { cb(true, 'ok'); }, function (e) { cb(false, (e && (e.name || e.message)) || 'gagal'); }); }
+    catch (e) { cb(false, e.name || 'gagal'); }
+  }
+
+  // Jalur 2: jalur pengembang (Developer Mode, Host PC IP 127.0.0.1), sama seperti yang dipakai TizenBrew sendiri
+  function shell(cmd, until, ms, cb) {
+    var net = require('net'), sock = net.connect(26101, '127.0.0.1'), buf = new Uint8Array(0), out = '', opened = false;
+    buf = Buffer.from ? Buffer.from([]) : new Buffer(0);
+    var timer = setTimeout(function () { end(out ? null : 'diam'); }, ms);
+    cb = once(cb);
+    function end(err) { clearTimeout(timer); sock.destroy(); cb(err, out); }
+    function code(t) { return (Buffer.from ? Buffer.from(t) : new Buffer(t)).readUInt32LE(0); }
+    function put(t, a, b, text) {
+      var d = text ? (Buffer.from ? Buffer.from(text + '\0') : new Buffer(text + '\0')) : (Buffer.alloc ? Buffer.alloc(0) : new Buffer(0));
+      var h = Buffer.alloc ? Buffer.alloc(24) : new Buffer(24), sum = 0, k;
+      for (k = 0; k < d.length; k++) sum += d[k];
+      h.writeUInt32LE(code(t), 0); h.writeUInt32LE(a, 4); h.writeUInt32LE(b, 8); h.writeUInt32LE(d.length, 12);
+      h.writeUInt32LE(sum, 16); h.writeUInt32LE(0xFFFFFFFF - code(t), 20);
+      sock.write(Buffer.concat([h, d]));
+    }
+    sock.on('connect', function () { put('CNXN', 0x01000000, 4096, 'host::'); });
+    sock.on('error', function (e) { end(e.code || 'putus'); });
+    sock.on('close', function () { end(out ? null : 'putus'); });
+    sock.on('data', function (c) {
+      buf = Buffer.concat([buf, c]);
+      while (buf.length >= 24) {
+        var n = buf.readUInt32LE(12); if (buf.length < 24 + n) return;
+        var t = buf.toString('latin1', 0, 4), from = buf.readUInt32LE(4), data = buf.slice(24, 24 + n); buf = buf.slice(24 + n);
+        if (t === 'CNXN') put('OPEN', 7, 0, 'shell:' + cmd);
+        else if (t === 'OKAY') opened = true;
+        else if (t === 'WRTE') { put('OKAY', 7, from); out += data.toString('utf8'); if (until && until.test(out)) return end(null); }
+        else if (t === 'CLSE') return end(opened ? null : 'ditolak');
+        else if (t === 'AUTH') return end('minta izin');
+      }
     });
-    var ended = false;
-    r.on('timeout', function () { r.abort(); });
-    r.on('error', function () { if (!ended) { ended = true; send(res, 502, { ok: false }); } });
+  }
+  function viaDev(id, cb) {
+    shell('0 was_execute ' + id, /launched|spend time|fail|error/i, 8000, function (err, out) {
+      var bad = err || /fail|error|closed/i.test(out);
+      cb(!bad, err || String(out).replace(/\s+/g, ' ').trim().slice(0, 60) || 'kosong');
+    });
+  }
+
+  // Jalur 3 dan 4: server bawaan TV yang biasa dipakai HP
+  function post(port, p, cb) {
+    cb = once(cb);
+    var r = http.request({ host: '127.0.0.1', port: port, method: 'POST', path: p, headers: { 'Content-Length': 0 } }, function (x) {
+      x.resume(); cb(x.statusCode < 300, String(x.statusCode));
+    });
+    r.setTimeout(6000, function () { r.abort(); cb(false, 'diam'); });
+    r.on('error', function (e) { cb(false, e.code || 'gagal'); });
     r.end();
   }
+  function launch(q, res) {
+    var id = q.id || '', done = function (ok, note) { send(res, 200, { ok: ok, note: note }); };
+    if (!ID.test(id)) return send(res, 400, { error: 'id' });
+    if (q.via === 'tizen') return viaTizen(id, done);
+    if (q.via === 'dev') return viaDev(id, done);
+    if (q.via === 'dial') return post(8001, '/ws/apps/' + id, function (ok, n) { if (ok) return done(ok, n); post(8080, '/ws/apps/' + id, function (k, m) { done(k, n + '/' + m); }); });
+    if (q.via === 'rest') return post(8001, '/api/v2/applications/' + id, done);
+    send(res, 400, { error: 'via' });
+  }
+  // Daftar aplikasi terpasang, dipakai kalau layar tidak diizinkan membacanya sendiri
+  function apps(res) {
+    shell('0 vd_applist', /spend time/i, 9000, function (err, out) {
+      var list = [], cur = null, re = /(app_id|app_title|app_tizen_id)\s*=\s*([^\r\n]*?)-*\s*(?:\r?\n|$)/g, m;
+      while ((m = re.exec(out || ''))) {
+        if (!cur || cur[m[1]] !== undefined) { cur = {}; list.push(cur); }
+        cur[m[1]] = m[2].trim();
+      }
+      send(res, 200, { note: err || 'ok', apps: list.filter(function (a) { return a.app_title && (a.app_tizen_id || a.app_id); }).map(function (a) {
+        return { name: a.app_title, id: a.app_tizen_id || a.app_id, num: a.app_id || '' };
+      }) });
+    });
+  }
+  function query(s) { var o = {}; (s || '').split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) try { o[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); } catch (e) { /* abaikan */ } }); return o; }
 
   var PAGE = '<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>Kirim background</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#10151f;color:#eef1f6;font:17px/1.5 -apple-system,sans-serif;padding:32px 22px;max-width:480px;margin:auto}' +
@@ -138,7 +212,7 @@
     if (p === '/upload' && req.method === 'POST') return upload(req, res);
     if (!tv) return send(res, 403, { error: 'ditolak' });
     if (p === '/video') return video(req, res);
-    if (p === '/status') { var s = info(); return send(res, 200, { video: s ? String(s.mtime.getTime()) + '-' + s.size : null, pairing: !!active(), busy: busy, storage: !!FILE }); }
+    if (p === '/status') { var s = info(); return send(res, 200, { v: 2, video: s ? String(s.mtime.getTime()) + '-' + s.size : null, pairing: !!active(), busy: busy, storage: !!FILE }); }
     if (req.method !== 'POST') return send(res, 404, { error: 'tidak ada' });
     if (p === '/pair') {
       pair = { pin: String(100000 + crypto.randomBytes(4).readUInt32BE(0) % 900000), until: Date.now() + WINDOW_MS, wrong: 0 };
@@ -146,7 +220,8 @@
     }
     if (p === '/unpair') { pair = null; return send(res, 200, { ok: true }); }
     if (p === '/remove') { try { fs.unlinkSync(FILE); } catch (e) { /* sudah kosong */ } return send(res, 200, { ok: true }); }
-    if (p === '/launch') return launch(decodeURIComponent((u[1] || '').replace(/^id=/, '')), res);
+    if (p === '/launch') return launch(query(u[1]), res);
+    if (p === '/apps') return apps(res);
     send(res, 404, { error: 'tidak ada' });
   });
   server.timeout = 0; server.requestTimeout = 0;

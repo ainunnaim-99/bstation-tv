@@ -38,14 +38,14 @@
   .list { height: 34rem; overflow: hidden; }
   .item { font-size: 2.1rem; padding: 1rem 1.6rem; border-radius: .9rem; margin: .4rem; }
   .item.f { background: #fff; color: #0b0f18; outline: none; }
-  #toast { position: fixed; left: 50%; top: 5rem; transform: translateX(-50%); max-width: 80rem; padding: 1.4rem 2.4rem; border-radius: 1.2rem;
+  #toast { position: fixed; right: 6rem; top: 5rem; max-width: 62rem; padding: 1.4rem 2.4rem; border-radius: 1.2rem;
     background: rgba(8,12,20,.95); border: .1rem solid rgba(255,255,255,.25); font-size: 2rem; line-height: 1.4; display: none; }
   @media (prefers-reduced-motion: reduce) { .app, #vid { transition: none; } }
 </style>
 </head>
 <body>
 <canvas id="scene" width="1280" height="720"></canvas>
-<video id="vid" muted loop playsinline></video>
+<video id="vid" loop playsinline></video>
 <div id="dim"></div><div id="shade"></div>
 <header><div id="clock"></div><div id="date"></div></header>
 <nav><div class="row" id="tools"></div><div class="row" id="apps"></div></nav>
@@ -71,14 +71,15 @@
   var SVC = 'http://127.0.0.1:8095', BSTATION = 'bstation-tv';
   // ids: kode aplikasi yang beredar di daftar komunitas. Yang terpasang di TV dicari dulu lewat namanya.
   var APPS = [
-    { key: 'youtube', name: 'YouTube', bg: '#c4161c', fg: '#fff', match: /^youtube$/i, ids: ['111299001912', '9Ur5IzDKqV.TizenYouTube'] },
-    { key: 'netflix', name: 'Netflix', bg: '#f3efec', fg: '#b8101a', match: /^netflix$/i, ids: ['3201907018807', '11101200001', 'org.tizen.netflix-app'] },
+    { key: 'youtube', name: 'YouTube', bg: '#c4161c', fg: '#fff', match: /^youtube$/i, ids: ['9Ur5IzDKqV.TizenYouTube', '111299001912'], dial: 'YouTube' },
+    { key: 'netflix', name: 'Netflix', bg: '#f3efec', fg: '#b8101a', match: /^netflix$/i, ids: ['org.tizen.netflix-app', '3201907018807'], dial: 'Netflix' },
     { key: 'bstation', name: 'Bstation', bg: '#0a86b3', fg: '#fff', module: BSTATION },
-    { key: 'spotify', name: 'Spotify', bg: '#1a8f47', fg: '#fff', match: /^spotify/i, ids: ['3201606009684', 'rJeHak5zRg.Spotify'] },
-    { key: 'disney', name: 'Disney+', bg: '#13235f', fg: '#fff', match: /^disney\s*(\+|plus)/i, ids: ['3201901017640', '3202009021709', '3202204027038'] }
+    { key: 'spotify', name: 'Spotify', bg: '#1a8f47', fg: '#fff', match: /^spotify/i, ids: ['rJeHak5zRg.Spotify', '3201606009684'] },
+    { key: 'disney', name: 'Disney+', bg: '#13235f', fg: '#fff', match: /^disney\s*(\+|plus)/i, ids: ['MCmYXNxgcu.DisneyPlus', '3201901017640'] }
   ];
   var TOOLS = [
     { name: 'Ganti background', run: openSend },
+    { name: 'Suara: nyala', run: toggleSound },
     { name: 'Redupkan', run: cycleDim },
     { name: 'Atur tombol aplikasi', run: startPick }
   ];
@@ -142,23 +143,32 @@
 
   /* ---------- background video ---------- */
   var vid = $('vid'), version = null;
-  vid.muted = true;
+  // Suara langsung nyala, kecuali terakhir kali dimatikan
+  var sound = get('sound') !== 'off', blocked = false;
+  function showSound() { els[0][1].textContent = 'Suara: ' + (sound ? 'nyala' : 'mati'); }
+  function toggleSound() {
+    sound = !sound; blocked = false; set('sound', sound ? 'on' : 'off'); vid.muted = !sound; showSound();
+    say(!version && sound ? 'Suara nyala, tapi belum ada video background.' : 'Suara ' + (sound ? 'nyala' : 'mati'), 1500);
+  }
+  // Kalau TV menahan suara otomatis, putar tanpa suara dulu lalu bunyikan saat tombol pertama ditekan
+  function unblock() { if (!blocked) return; blocked = false; vid.muted = !sound; var p = vid.play(); if (p && p.catch) p.catch(quiet); }
+  function quiet(e) { if (!e || e.name !== 'NotAllowedError' || vid.muted) return; blocked = true; vid.muted = true; var p = vid.play(); if (p && p.catch) p.catch(function () { }); }
   vid.addEventListener('playing', function () { vid.className = 'on'; setTimeout(function () { if (vid.className) scene(false); }, 900); });
   vid.addEventListener('error', function () { if (!vid.getAttribute('src')) return; stopVid(); scene(true); say('Video background tidak bisa diputar. Coba kirim video lain.'); });
-  function playVid() { if (!version || document.hidden) return; vid.src = SVC + '/video?v=' + version; var p = vid.play(); if (p && p.catch) p.catch(function () { }); }
+  function playVid() { if (!version || document.hidden) return; vid.muted = !sound; vid.src = SVC + '/video?v=' + version; var p = vid.play(); if (p && p.catch) p.catch(quiet); }
   function stopVid() { vid.className = ''; vid.pause(); vid.removeAttribute('src'); vid.load(); }
   // Lepaskan pemutar saat aplikasi lain dibuka, supaya tidak berebut dengan YouTube dan lainnya
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { stopVid(); scene(false); } else { scene(true); playVid(); }
   });
 
-  function call(path, method, ok, bad) {
-    var x = new XMLHttpRequest(); x.open(method || 'GET', SVC + path); x.timeout = 8000;
+  function call(path, method, ok, bad, ms) {
+    var x = new XMLHttpRequest(); x.open(method || 'GET', SVC + path); x.timeout = ms || 8000;
     x.onload = function () { var r = null; try { r = JSON.parse(x.responseText); } catch (e) { /* bukan JSON */ } if (x.status === 200 && r) ok(r); else if (bad) bad(r); };
     x.onerror = x.ontimeout = function () { if (bad) bad(null); }; x.send();
   }
   function sync(tries) {
-    call('/status', 'GET', function (r) { if (r.video !== version) { version = r.video; if (version) playVid(); else { stopVid(); scene(true); } } },
+    call('/status', 'GET', function (r) { if (r.v !== 2) say('Versi baru terpasang. Restart TV dulu: tahan tombol power sampai logo Samsung muncul.', 20000); if (r.video !== version) { version = r.video; if (version) playVid(); else { stopVid(); scene(true); } } },
       function () { if (tries > 0) setTimeout(function () { sync(tries - 1); }, 1500); });
   }
 
@@ -192,31 +202,54 @@
   var installed = null;
   function loadInstalled(cb) {
     if (installed) return cb(installed);
-    try { T.application.getAppsInfo(function (l) { installed = l.filter(function (a) { return a.name && a.show !== false; }); cb(installed); }, function () { cb([]); }); }
-    catch (e) { cb([]); }
+    function viaTv() { call('/apps', 'POST', function (r) { if (r.apps.length) installed = r.apps; cb(r.apps, r.note); }, function () { cb([], 'layanan'); }, 12000); }
+    try { T.application.getAppsInfo(function (l) { l = l.filter(function (a) { return a.name && a.show !== false; }); if (!l.length) return viaTv(); installed = l; cb(l); }, viaTv); }
+    catch (e) { viaTv(); }
   }
-  var opening = false;
+  // Layar ini tersembunyi = aplikasinya benar-benar terbuka. Jawaban "berhasil" saja belum tentu.
+  function waitHidden(ms, cb) {
+    var end = Date.now() + ms;
+    (function look() { if (document.hidden || left) return cb(true); if (Date.now() > end) return cb(false); setTimeout(look, 150); })();
+  }
+  var opening = false, left = false;
+  document.addEventListener('visibilitychange', function () { if (document.hidden) left = true; });
+  function attempt(via, id, cb) {
+    function answer(ok, note) { if (!ok) return cb(document.hidden || left, note); waitHidden(4000, function (h) { cb(h, h ? 'ok' : note + ', tidak muncul'); }); }
+    if (via === 'layar') {
+      if (!T || !T.application) return cb(false, 'tidak ada');
+      var got = false, once = function (ok, n) { if (!got) { got = true; answer(ok, n); } };
+      setTimeout(function () { once(false, 'diam'); }, 5000);
+      try { T.application.launch(id, function () { once(true, 'ok'); }, function (e) { once(false, (e && e.name) || 'gagal'); }); } catch (e) { once(false, e.name || 'gagal'); }
+      return;
+    }
+    call('/launch?via=' + via + '&id=' + encodeURIComponent(id), 'POST', function (r) { answer(r.ok, r.note); }, function () { answer(false, 'layanan'); }, 14000);
+  }
   function openApp(app) {
     if (opening) return;
     if (app.module) return openModule(app);
-    opening = true; say('Membuka ' + app.name + '…', 4000);
-    loadInstalled(function (list) {
-      var ids = [], saved = get('id.' + app.key);
-      if (saved) ids.push(saved);
-      list.forEach(function (a) { if (app.match.test(a.name)) ids.push(a.id); });
-      ids = ids.concat(app.ids).filter(function (v, n, all) { return all.indexOf(v) === n; });
-      var direct = ids.slice(), viaTv = ids.slice();
-      function fail() {
-        opening = false;
-        say(ids.length ? app.name + ' tidak bisa dibuka. Pastikan sudah terpasang, atau pilih lewat Atur tombol aplikasi.'
-          : app.name + ' belum ketemu di TV. Pilih lewat Atur tombol aplikasi.', 8000);
-      }
-      function second() { var id = viaTv.shift(); if (!id) return fail(); call('/launch?id=' + encodeURIComponent(id), 'POST', function () { opening = false; }, second); }
-      function first() {
-        var id = direct.shift(); if (!id) return second();
-        try { T.application.launch(id, function () { opening = false; }, first); } catch (e) { first(); }
-      }
-      first();
+    opening = true; left = false; say('Membuka ' + app.name + '…', 60000);
+    var log = [], tried = {}, main = get('id.' + app.key) || app.ids[0];
+    function steps(id, num) {
+      return [['layar', id], ['tizen', id], ['dev', id], ['rest', num], ['dial', app.dial]].filter(function (x) { return x[1]; });
+    }
+    function finish(ok, st) {
+      opening = false; $('toast').style.display = 'none';
+      if (ok) { if (st) set('way.' + app.key, st.join('|')); return; }
+      say(app.name + ' belum bisa dibuka. Fotoin tulisan ini: ' + log.join('; '), 30000);
+    }
+    function run(list, then) {
+      var st = list.shift(); if (!st) return then();
+      var key = st.join('|'); if (tried[key]) return run(list, then); tried[key] = 1;
+      attempt(st[0], st[1], function (ok, note) { if (ok) return finish(true, st); log.push(st[0] + ' ' + note); run(list, then); });
+    }
+    var way = (get('way.' + app.key) || '').split('|');
+    run((way.length === 2 ? [way] : []).concat(steps(main, app.ids[1])), function () {
+      // Kode umum tidak cocok: cari kode sebenarnya dari daftar aplikasi di TV
+      loadInstalled(function (l, note) {
+        var a = l.filter(function (q) { return app.match.test(q.name); })[0];
+        if (!a) { log.push('daftar ' + (l.length ? 'tidak ketemu' : note || 'kosong')); return finish(false); }
+        run(steps(a.id, a.num), function () { finish(false); });
+      });
     });
   }
 
@@ -230,7 +263,7 @@
       host.appendChild(d); els[r].push(d);
     });
   }
-  build($('tools'), TOOLS, 'tool', 0); build($('apps'), APPS, 'app', 1);
+  build($('tools'), TOOLS, 'tool', 0); build($('apps'), APPS, 'app', 1); showSound();
   function focus() { els.forEach(function (l, r) { l.forEach(function (d, n) { d.classList.toggle('f', r === row && n === col[r]); }); }); }
   function ok() { if (row) openApp(APPS[col[1]]); else TOOLS[col[0]].run(); }
   focus();
@@ -257,6 +290,7 @@
     }, function () { $('addr').textContent = 'Layanan TV belum jalan. Tutup lalu buka lagi TizenBrew.'; });
   }
   function startPick() {
+    say('Membaca daftar aplikasi…', 15000);
     loadInstalled(function (l) {
       if (!l.length) return say('TV tidak mengizinkan layar ini membaca daftar aplikasi.');
       $('toast').style.display = 'none'; mode = 'pick'; pick.app = null; pick.i = 0;
@@ -277,7 +311,7 @@
       pick.app = it; pick.i = 0; pick.items = installed.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
       $('picktitle').textContent = 'Tombol ' + it.name + ' membuka…'; return drawPick();
     }
-    set('id.' + pick.app.key, it.id); var nm = pick.app.name; closeAll(); say('Tombol ' + nm + ' sekarang membuka ' + it.name + '.');
+    set('id.' + pick.app.key, it.id); set('way.' + pick.app.key, ''); var nm = pick.app.name; closeAll(); say('Tombol ' + nm + ' sekarang membuka ' + it.name + '.');
   }
   function closeAll() {
     if (mode === 'send') call('/unpair', 'POST', function () { });
@@ -289,7 +323,7 @@
   window.addEventListener('keydown', function (e) {
     var k = e.keyCode, d = k === 37 || k === 38 ? -1 : 1;
     if ([13, 27, 37, 38, 39, 40, 10009].indexOf(k) < 0) return;
-    e.preventDefault();
+    e.preventDefault(); unblock();
     var isBack = k === 10009 || k === 27;
     if (mode !== 'home') {
       if (isBack) return closeAll();
