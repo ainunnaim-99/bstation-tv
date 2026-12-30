@@ -1,0 +1,11 @@
+{
+  "name": "tv-home",
+  "appName": "Layar Utama",
+  "version": "0.1.0",
+  "description": "Layar utama dengan background bergerak, jam, dan tombol aplikasi untuk TV Samsung (tidak resmi)",
+  "packageType": "app",
+  "appPath": "app/index.html",
+  "serviceFile": "dist/service.js",
+  "keys": [],
+  "license": "MIT"
+}
